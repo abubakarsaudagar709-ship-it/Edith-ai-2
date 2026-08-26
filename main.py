@@ -1,3 +1,5 @@
+__version__ = "1.0.0"
+
 import threading
 
 from kivy.app import App
@@ -27,16 +29,16 @@ KV = r'''
 
     canvas.before:
         Color:
-            rgba: (0.62, 0.02, 0.02, 1) if root.sender == 'edith' else (0.07, 0.07, 0.07, 1)
+            rgba: (0.62, 0.02, 0.02, 1) if root.sender == 'edith' else (0.09, 0.09, 0.09, 1)
         RoundedRectangle:
             pos: self.pos
             size: self.size
-            radius: [dp(14), dp(14), dp(14), dp(14)]
+            radius: [dp(16), dp(16), dp(16), dp(16)]
 
 <RootLayout>:
     orientation: 'vertical'
     padding: dp(8)
-    spacing: dp(6)
+    spacing: dp(7)
 
     canvas.before:
         Color:
@@ -47,7 +49,7 @@ KV = r'''
 
     BoxLayout:
         size_hint_y: None
-        height: dp(65)
+        height: dp(68)
 
         Label:
             text: 'EDITH'
@@ -58,11 +60,11 @@ KV = r'''
         Button:
             text: 'VOICE'
             size_hint_x: None
-            width: dp(115)
+            width: dp(120)
             font_size: dp(20)
             background_normal: ''
             background_color: 0.62, 0.02, 0.02, 1
-            on_release: root.start_voice_input()
+            on_release: root.listen()
 
     ScrollView:
         id: chat_scroll
@@ -78,7 +80,7 @@ KV = r'''
 
     BoxLayout:
         size_hint_y: None
-        height: dp(75)
+        height: dp(76)
         spacing: dp(6)
 
         TextInput:
@@ -105,7 +107,7 @@ KV = r'''
 
 
 class MessageBubble(Label):
-    sender = StringProperty('user')
+    sender = StringProperty("user")
 
 
 class RootLayout(BoxLayout):
@@ -114,19 +116,17 @@ class RootLayout(BoxLayout):
         super().__init__(**kwargs)
         self.brain = EdithBrain()
         self.voice = VoiceEngine()
-        self._voice_reply_enabled = True
+        self.wake_enabled = True
 
-    def on_kv_post(self, base_widget):
+    def on_kv_post(self, *_):
         Clock.schedule_once(self.startup, 0.3)
 
     def startup(self, *_):
         greeting = self.brain.startup_greeting()
-        self.add_message(greeting, 'edith')
+        self.add_message(greeting, "edith")
         self.voice.speak(greeting)
 
-        self.voice.start_wake_word(
-            self.handle_voice_text
-        )
+        self.voice.start_wake_word(self.handle_voice)
 
     def add_message(self, text, sender):
         bubble = MessageBubble(
@@ -134,15 +134,16 @@ class RootLayout(BoxLayout):
             sender=sender
         )
 
-        if sender == 'edith':
-            bubble.bind(on_touch_down=self.copy_bubble)
+        bubble.bind(
+            on_touch_down=self.copy_bubble
+        )
 
         self.ids.messages.add_widget(bubble)
 
         Clock.schedule_once(
             lambda *_: setattr(
                 self.ids.chat_scroll,
-                'scroll_y',
+                "scroll_y",
                 0
             ),
             0.05
@@ -160,9 +161,28 @@ class RootLayout(BoxLayout):
         if not message:
             return
 
-        self.ids.user_input.text = ''
-        self.add_message(message, 'user')
+        self.ids.user_input.text = ""
+        self.add_message(message, "user")
 
+        self.process_async(message)
+
+    def listen(self):
+        self.voice.listen_once(self.handle_voice)
+
+    def handle_voice(self, text):
+        if not text:
+            return
+
+        Clock.schedule_once(
+            lambda *_: self.receive_voice(text),
+            0
+        )
+
+    def receive_voice(self, text):
+        self.add_message(text, "user")
+        self.process_async(text)
+
+    def process_async(self, message):
         threading.Thread(
             target=self.process_message,
             args=(message,),
@@ -170,10 +190,7 @@ class RootLayout(BoxLayout):
         ).start()
 
     def process_message(self, message):
-        try:
-            reply = self.brain.respond(message)
-        except Exception as error:
-            reply = f"Sorry Abubakar, something went wrong: {error}"
+        reply = self.brain.respond(message)
 
         Clock.schedule_once(
             lambda *_: self.show_reply(reply),
@@ -181,42 +198,17 @@ class RootLayout(BoxLayout):
         )
 
     def show_reply(self, reply):
-        self.add_message(reply, 'edith')
-
-        if self._voice_reply_enabled:
-            self.voice.speak(reply)
-
-    def start_voice_input(self):
-        self.voice.listen_once(
-            self.handle_voice_text
-        )
-
-    def handle_voice_text(self, text):
-        if not text:
-            return
-
-        Clock.schedule_once(
-            lambda *_: self.receive_voice_text(text),
-            0
-        )
-
-    def receive_voice_text(self, text):
-        self.add_message(text, 'user')
-
-        threading.Thread(
-            target=self.process_message,
-            args=(text,),
-            daemon=True
-        ).start()
+        self.add_message(reply, "edith")
+        self.voice.speak(reply)
 
 
 class EdithApp(App):
 
     def build(self):
-        self.title = 'Edith'
+        self.title = "Edith"
         Builder.load_string(KV)
         return RootLayout()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     EdithApp().run()
