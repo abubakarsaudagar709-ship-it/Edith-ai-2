@@ -1,12 +1,15 @@
+import threading
+
 from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.clipboard import Clipboard
 from kivy.lang import Builder
 from kivy.properties import StringProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
-from kivy.uix.textinput import TextInput
-from kivy.uix.button import Button
-from kivy.uix.scrollview import ScrollView
-from kivy.clock import Clock
+
+from brain import EdithBrain
+from voice import VoiceEngine
 
 
 KV = r'''
@@ -14,16 +17,17 @@ KV = r'''
 
 <MessageBubble>:
     size_hint_y: None
+    text_size: self.width - dp(28), None
     height: self.texture_size[1] + dp(24)
-    text_size: self.width - dp(24), None
-    padding: dp(12), dp(12)
+    padding: dp(14), dp(12)
     font_size: dp(30)
     color: 1, 1, 1, 1
     halign: 'left'
     valign: 'middle'
+
     canvas.before:
         Color:
-            rgba: (0.65, 0.02, 0.02, 1) if root.sender == 'edith' else (0.08, 0.08, 0.08, 1)
+            rgba: (0.62, 0.02, 0.02, 1) if root.sender == 'edith' else (0.07, 0.07, 0.07, 1)
         RoundedRectangle:
             pos: self.pos
             size: self.size
@@ -31,8 +35,9 @@ KV = r'''
 
 <RootLayout>:
     orientation: 'vertical'
-    spacing: dp(6)
     padding: dp(8)
+    spacing: dp(6)
+
     canvas.before:
         Color:
             rgba: 0.015, 0.015, 0.015, 1
@@ -42,14 +47,22 @@ KV = r'''
 
     BoxLayout:
         size_hint_y: None
-        height: dp(70)
-        padding: dp(10)
+        height: dp(65)
 
         Label:
             text: 'EDITH'
             font_size: dp(30)
             bold: True
-            color: 0.9, 0.05, 0.05, 1
+            color: 0.9, 0.03, 0.03, 1
+
+        Button:
+            text: 'VOICE'
+            size_hint_x: None
+            width: dp(115)
+            font_size: dp(20)
+            background_normal: ''
+            background_color: 0.62, 0.02, 0.02, 1
+            on_release: root.start_voice_input()
 
     ScrollView:
         id: chat_scroll
@@ -61,11 +74,11 @@ KV = r'''
             size_hint_y: None
             height: self.minimum_height
             spacing: dp(10)
-            padding: dp(4)
+            padding: dp(3)
 
     BoxLayout:
         size_hint_y: None
-        height: dp(70)
+        height: dp(75)
         spacing: dp(6)
 
         TextInput:
@@ -74,19 +87,19 @@ KV = r'''
             font_size: dp(30)
             foreground_color: 1, 1, 1, 1
             background_color: 0.08, 0.08, 0.08, 1
-            cursor_color: 0.9, 0.05, 0.05, 1
+            cursor_color: 0.9, 0.03, 0.03, 1
             hint_text: 'Talk to Edith...'
-            hint_text_color: 0.5, 0.5, 0.5, 1
+            hint_text_color: 0.45, 0.45, 0.45, 1
             padding: dp(10), dp(10)
             on_text_validate: root.send_message()
 
         Button:
             text: 'SEND'
             size_hint_x: None
-            width: dp(110)
-            font_size: dp(22)
+            width: dp(115)
+            font_size: dp(20)
             background_normal: ''
-            background_color: 0.65, 0.02, 0.02, 1
+            background_color: 0.62, 0.02, 0.02, 1
             on_release: root.send_message()
 '''
 
@@ -97,20 +110,33 @@ class MessageBubble(Label):
 
 class RootLayout(BoxLayout):
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.brain = EdithBrain()
+        self.voice = VoiceEngine()
+        self._voice_reply_enabled = True
+
     def on_kv_post(self, base_widget):
-        Clock.schedule_once(self.startup, 0.2)
+        Clock.schedule_once(self.startup, 0.3)
 
     def startup(self, *_):
-        self.add_message(
-            "Good morning, Abubakar. I'm Edith. How are you?",
-            "edith"
+        greeting = self.brain.startup_greeting()
+        self.add_message(greeting, 'edith')
+        self.voice.speak(greeting)
+
+        self.voice.start_wake_word(
+            self.handle_voice_text
         )
 
     def add_message(self, text, sender):
         bubble = MessageBubble(
-            text=text,
+            text=str(text),
             sender=sender
         )
+
+        if sender == 'edith':
+            bubble.bind(on_touch_down=self.copy_bubble)
+
         self.ids.messages.add_widget(bubble)
 
         Clock.schedule_once(
@@ -122,47 +148,75 @@ class RootLayout(BoxLayout):
             0.05
         )
 
+    def copy_bubble(self, widget, touch):
+        if widget.collide_point(*touch.pos):
+            Clipboard.copy(widget.text)
+            return True
+        return False
+
     def send_message(self):
         message = self.ids.user_input.text.strip()
 
         if not message:
             return
 
-        self.add_message(message, "user")
-        self.ids.user_input.text = ""
+        self.ids.user_input.text = ''
+        self.add_message(message, 'user')
 
-        reply = self.basic_reply(message)
+        threading.Thread(
+            target=self.process_message,
+            args=(message,),
+            daemon=True
+        ).start()
+
+    def process_message(self, message):
+        try:
+            reply = self.brain.respond(message)
+        except Exception as error:
+            reply = f"Sorry Abubakar, something went wrong: {error}"
 
         Clock.schedule_once(
-            lambda *_: self.add_message(reply, "edith"),
-            0.25
+            lambda *_: self.show_reply(reply),
+            0
         )
 
-    def basic_reply(self, message):
-        text = message.lower()
+    def show_reply(self, reply):
+        self.add_message(reply, 'edith')
 
-        if "who created you" in text or "who made you" in text:
-            return "I was created by Mr Abubakar Saudagar."
+        if self._voice_reply_enabled:
+            self.voice.speak(reply)
 
-        if "how are you" in text:
-            return "I'm doing great, Abubakar. Glad you asked."
+    def start_voice_input(self):
+        self.voice.listen_once(
+            self.handle_voice_text
+        )
 
-        if text in ("i am fine", "i'm fine", "i am good", "i'm good", "good"):
-            return "Glad to hear that, Abubakar."
+    def handle_voice_text(self, text):
+        if not text:
+            return
 
-        if "hello" in text or "hi" in text:
-            return "Hello Abubakar! I'm Edith."
+        Clock.schedule_once(
+            lambda *_: self.receive_voice_text(text),
+            0
+        )
 
-        return "I'm listening, Abubakar."
+    def receive_voice_text(self, text):
+        self.add_message(text, 'user')
+
+        threading.Thread(
+            target=self.process_message,
+            args=(text,),
+            daemon=True
+        ).start()
 
 
 class EdithApp(App):
 
     def build(self):
-        self.title = "Edith"
+        self.title = 'Edith'
         Builder.load_string(KV)
         return RootLayout()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     EdithApp().run()
